@@ -70,6 +70,11 @@ export const XINCHAO_TOOLS = [
           enum: ['session_start', 'turn', 'inspect'],
           default: 'session_start',
         },
+        scope: {
+          type: 'string',
+          enum: ['aru_opening'],
+          description: 'Aru 首轮补取交接时使用，仅返回近期记忆、交接便签和梦境余韵。',
+        },
         max_tokens: {
           type: 'integer',
           minimum: 200,
@@ -526,6 +531,32 @@ function contextArgs(args = {}, fallbackSessionId = '') {
   };
 }
 
+// Keep this allowlist and its text limits aligned with the Aru gateway.
+const ARU_OPENING_SECTIONS = [
+  ['recent_continuity', '近期记忆', 1200],
+  ['handoff_notes', '交接便签', 500],
+  ['dream_residue', '梦境余韵', 600],
+];
+
+function aruOpeningContextText(envelope) {
+  const unavailable = '本轮暂时没有可用的开场交接。';
+  if (envelope?.delivered !== true || !Array.isArray(envelope.sections)) return unavailable;
+
+  const sections = ARU_OPENING_SECTIONS.flatMap(([id, label, limit]) => {
+    const section = envelope.sections.find((item) => item?.id === id);
+    if (typeof section?.content !== 'string') return [];
+    let text = section.content.trim();
+    if (text.length > limit) {
+      const last = text.charCodeAt(limit - 1);
+      text = text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+    }
+    return text ? ['[' + label + ']\n' + text] : [];
+  });
+  return sections.length
+    ? ['【心潮·开场交接｜背景资料】', ...sections, '【开场交接结束】'].join('\n\n')
+    : unavailable;
+}
+
 function eventArgs(args = {}, fallbackSessionId = '') {
   const sessionId = stableSessionId(args, fallbackSessionId);
   if (!sessionId) throw new Error('session_id 是必填项');
@@ -619,7 +650,18 @@ async function callTool(name, args, handlers) {
 async function callToolInner(name, args, handlers) {
   const fallbackSessionId = handlers.defaultSessionId ?? '';
   if (name === 'xinchao_context') {
-    const envelope = await handlers.context(contextArgs(args, fallbackSessionId));
+    const input = contextArgs(args, fallbackSessionId);
+    if (args.scope !== undefined) {
+      if (args.scope !== 'aru_opening' || (args.mode !== undefined && args.mode !== 'session_start')) {
+        throw new Error('首轮交接须使用 scope=aru_opening 和 mode=session_start');
+      }
+      try {
+        return toolText(aruOpeningContextText(await handlers.context(input)));
+      } catch {
+        throw new Error('开场交接暂不可用。');
+      }
+    }
+    const envelope = await handlers.context(input);
     const text = envelope.delivered
       ? envelope.additionalContext
       : '本窗口的心潮交接已经完成，本次不重复注入。';

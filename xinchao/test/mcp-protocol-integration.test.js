@@ -84,3 +84,56 @@ test('xinchao_* tool replies carry a trailing now-line; xinchao_context does not
   const ctx = await handleMcpMessage(request('tools/call', { name: 'xinchao_context', arguments: { session_id: 's' } }), handlers);
   assert.doesNotMatch(ctx.body.result.content[0].text, /此刻：/);
 });
+
+test('Aru opening context only returns bounded handoff text and leaves normal context intact', async () => {
+  const memory = '记'.repeat(1199);
+  const notes = '便'.repeat(500);
+  const dream = '梦'.repeat(600);
+  const envelope = {
+    delivered: true,
+    additionalContext: 'PRIVATE-FULL-ENVELOPE',
+    sections: [
+      { id: 'dream_residue', content: ' ' + dream + 'X ' },
+      { id: 'dynamic_state', content: 'PRIVATE-STATE' },
+      { id: 'recent_continuity', content: memory + '😀', data: { detail: 'PRIVATE-SECTION-DATA' } },
+      { id: 'handoff_notes', content: notes + 'X' },
+      { id: 'black_box', content: 'PRIVATE-BOX' },
+    ],
+  };
+  const calls = [];
+  const handlers = {
+    defaultSessionId: 'mcp-test-opening',
+    context: async (args) => { calls.push(args); return envelope; },
+  };
+  const invoke = async (args) => (await handleMcpMessage(request('tools/call', { name: 'xinchao_context', arguments: args }), handlers)).body.result;
+
+  const listing = await handleMcpMessage(request('tools/list'), handlers);
+  const tool = listing.body.result.tools.find(({ name }) => name === 'xinchao_context');
+  assert.deepEqual(tool.inputSchema.properties.scope.enum, ['aru_opening']);
+  const result = await invoke({ mode: 'session_start', scope: 'aru_opening', force: true });
+  assert.deepEqual(calls, [{ sessionId: 'mcp-test-opening', mode: 'session_start', maxTokens: 2200, force: true }]);
+  assert.deepEqual(result, {
+    content: [{ type: 'text', text: ['【心潮·开场交接｜背景资料】', '[近期记忆]\n' + memory, '[交接便签]\n' + notes, '[梦境余韵]\n' + dream, '【开场交接结束】'].join('\n\n') }],
+    isError: false,
+  });
+
+  for (const args of [{ mode: 'turn', scope: 'aru_opening' }, { mode: 'unexpected', scope: 'aru_opening' }, { scope: 'unexpected' }]) {
+    assert.equal((await invoke(args)).isError, true);
+  }
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await invoke({ mode: 'session_start' }), {
+    content: [{ type: 'text', text: envelope.additionalContext }],
+    isError: false,
+    structuredContent: envelope,
+  });
+  handlers.context = async () => ({ ...envelope, delivered: false });
+  assert.deepEqual(await invoke({ scope: 'aru_opening', mode: 'session_start', force: true }), {
+    content: [{ type: 'text', text: '本轮暂时没有可用的开场交接。' }],
+    isError: false,
+  });
+  handlers.context = async () => { throw new Error('PRIVATE-HANDLER-FAILURE'); };
+  assert.deepEqual(await invoke({ scope: 'aru_opening', mode: 'session_start', force: true }), {
+    content: [{ type: 'text', text: '开场交接暂不可用。' }],
+    isError: true,
+  });
+});
