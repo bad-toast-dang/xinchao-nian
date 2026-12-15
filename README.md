@@ -88,6 +88,12 @@ docker compose up -d --build
 - 两服务在同一 docker 网络内部通信，对外只暴露本机端口。
 - 可视化前端使用 [xinchaomind.uk](https://xinchaomind.uk)，不需要直接访问 OB 端口。
 
+## Aru 聊天钩子
+
+Aru 可通过私网 OpenAI 兼容网关接入 Gemini 或 DeepSeek。网关在发送前登记在场，按线路配置附上「此刻」和首轮开场交接，在回复完成后向心潮回传互动。首轮交接等待超过 10 秒时，对话角色可通过已接入的心潮 MCP 补取一次。 [接入与验证](platform/README.md)
+
+本仓库为 Aru 集成单独发布预览版，版本标签以 `aru-hook-` 开头。发布说明列出本分支的变更和验收范围。 [Aru 集成发布](https://github.com/bad-toast-dang/xinchao-nian/releases)
+
 ## 潮汐不动、没有浮标？先查这几样
 
 最常见的情况：Dashboard 中心一直「平静」、24 小时潮汐一条直线、花瓣张开但一个浮标都没有；调 `xinchao_event` 带 `exchange` 返回 `no_interaction_outcome`，直接填 `conflict` 返回 `needs_her`。
