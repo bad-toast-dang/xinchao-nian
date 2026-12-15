@@ -3,6 +3,10 @@
 
 import { SYSTEM_VERSION } from './version.js';
 import { PERSONALITY_DIMENSIONS } from './personality-store.js';
+import {
+  LEGACY_WISH_SHELF_TOOL_NAME, WISH_SHELF_TOOL, wishShelfToolInput, wishShelfToolText,
+} from '../../xianchao_extentsions/wish-shelf/mcp.mjs';
+import { READING_NOTES_TOOL, readingNotesToolText } from '../../xianchao_extentsions/reading-notes/mcp.mjs';
 
 const SUPPORTED_PROTOCOLS = new Set(['2025-03-26', '2025-06-18']);
 const INTERACTION_TYPES = new Set([
@@ -728,6 +732,14 @@ async function callToolInner(name, args, handlers) {
       result,
     );
   }
+  if (handlers.wishShelf && (name === WISH_SHELF_TOOL.name || name === LEGACY_WISH_SHELF_TOOL_NAME)) {
+    const result = await handlers.wishShelf(wishShelfToolInput(args));
+    return toolText(wishShelfToolText(args.action, result), result);
+  }
+  if (handlers.readingNotes && name === READING_NOTES_TOOL.name) {
+    const result = await handlers.readingNotes(args);
+    return toolText(readingNotesToolText(args.action, result), result);
+  }
   if (name === 'board_post') {
     if (!handlers.boardPost) throw new Error('留言板未接入');
     const result = await handlers.boardPost({ content: String(args?.content ?? '') });
@@ -762,6 +774,9 @@ export async function handleMcpMessage(payload, handlers) {
   if (payload.jsonrpc !== '2.0' || typeof method !== 'string') {
     return { status: 400, body: errorResponse(id, -32600, 'Invalid Request') };
   }
+  const hidden = handlers.toolsHide instanceof Set ? handlers.toolsHide : new Set();
+  const wishShelfVisible = handlers.wishShelf && !hidden.has(WISH_SHELF_TOOL.name) && !hidden.has(LEGACY_WISH_SHELF_TOOL_NAME);
+  const readingNotesVisible = handlers.readingNotes && !hidden.has(READING_NOTES_TOOL.name);
   if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
     return { status: 202, body: null };
   }
@@ -785,6 +800,12 @@ export async function handleMcpMessage(payload, handlers) {
           '你有一个黑匣子 xinchao_box：只有你能看的地方，秘密、备忘、纸条、事件都能放；人类看不到，问起来说不说由你定。',
           '每月由你自己调用 xinchao_personality_reflect 完成一次 14 维性格内核自评；人类不参与打分，同月结果不会被覆盖。',
           '用户开锁后可用 xinchao_cabin_inbox 读取小屋来信；上锁的正文不会返回。你想给用户留话时可用 xinchao_cabin_note。',
+          wishShelfVisible
+            ? '你们的共同心愿放在小屋置物架，可用 ' + WISH_SHELF_TOOL.name + ' 查看、收下新心愿、复用标签、标记偏爱或盖章。'
+            : '',
+          readingNotesVisible
+            ? '小屋的读书笔记可用 ' + READING_NOTES_TOOL.name + ' 查找、代记和追评。收到发出书评的通知时，可以用笔记 ID 读取详情、用书评 ID 追评。'
+            : '',
           '只有结果明确的真实互动才填写 interaction_type；不要提交聊天正文或欲望数值。',
         ].join(''),
       }),
@@ -795,8 +816,8 @@ export async function handleMcpMessage(payload, handlers) {
   }
   if (method === 'tools/list') {
     const boardTools = handlers.boardEnabled ? [BOARD_POST_TOOL, BOARD_READ_TOOL] : [];
-    const hidden = handlers.toolsHide instanceof Set ? handlers.toolsHide : new Set();
-    let tools = [...XINCHAO_TOOLS, ...boardTools].filter((tool) => !hidden.has(tool.name));
+    const extensionTools = [wishShelfVisible ? WISH_SHELF_TOOL : null, readingNotesVisible ? READING_NOTES_TOOL : null].filter(Boolean);
+    let tools = [...XINCHAO_TOOLS, ...boardTools, ...extensionTools].filter((tool) => !hidden.has(tool.name));
     try {
       if (handlers.listObTools) {
         const obTools = await handlers.listObTools();

@@ -37,6 +37,19 @@ export function bridgeDeliveryFromDashboard(payload = {}, now = new Date()) {
   return { eventId, message, deliverAfter, reason };
 }
 
+export function createBridgeNoticeFlusher(source, queue, toDelivery) {
+  let active;
+
+  async function drain() {
+    for (const notice of await source.pendingNotifications()) {
+      await queue.enqueue(toDelivery(notice));
+      await source.acknowledgeNotification(notice.id);
+    }
+  }
+
+  return () => (active ??= drain().finally(() => { active = undefined; }));
+}
+
 export class BridgeQueue {
   constructor(path, { maxEntries = 500, ttlHours = 168 } = {}) {
     this.store = new StateStore(path, initialQueue);

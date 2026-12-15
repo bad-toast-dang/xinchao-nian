@@ -1,0 +1,303 @@
+#reading-notes-card {
+  --reading-accent: #305f45;
+  --reading-line: #d3e2cd;
+  --reading-tint: #e6f0e2;
+  border-color: var(--reading-line);
+  background: #f5faf2;
+}
+
+#reading-notes-card > .cabin-card-summary {
+  color: var(--reading-accent);
+}
+
+#reading-notes {
+  --reading-paper: #faf4eb;
+  --reading-mark: #ba9675;
+  --reading-ink: #634733;
+}
+
+.reading-notes-toolbar,
+.reading-notes-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.reading-notes-toolbar {
+  align-items: end;
+  padding-bottom: 14px;
+}
+
+.reading-notes-toolbar label {
+  flex: 1;
+  min-width: 0;
+  max-width: 20rem;
+}
+
+#reading-notes :is([data-add], button[type="submit"]) {
+  border-color: var(--reading-accent);
+  background: var(--reading-accent);
+}
+
+.reading-notes-spread {
+  display: grid;
+  grid-template-columns: minmax(130px, 29%) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+}
+
+.reading-notes-index {
+  min-width: 0;
+  padding: 10px 10px 2px 0;
+}
+
+.reading-notes-index ul,
+.reading-notes-reviews {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reading-notes-index ul {
+  max-height: 28rem;
+  overflow: auto;
+  padding: 3px;
+}
+
+.reading-notes-index li button {
+  display: grid;
+  justify-content: stretch;
+  justify-items: start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border-color: transparent;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.reading-notes-index li button[aria-current="true"] {
+  background: var(--reading-tint);
+  color: var(--reading-accent);
+  border-color: var(--reading-line);
+}
+
+.reading-notes-index [data-more] {
+  margin: 8px 3px 0;
+}
+
+.reading-notes-page {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 15px 0 0 17px;
+  border-inline-start: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.reading-notes-heading h3 {
+  margin: 0;
+  font-size: clamp(1.16rem, 3.3vw, 1.58rem);
+}
+
+.reading-notes-heading [data-byline] {
+  margin-top: 4px;
+}
+
+.reading-notes-excerpt {
+  margin: 0;
+  padding: 12px 15px;
+  border-inline-start: 2px solid var(--reading-mark);
+  border-radius: 0 7px 7px 0;
+  background: var(--reading-paper);
+  color: var(--reading-ink);
+}
+
+.reading-notes-excerpt figcaption {
+  margin-bottom: 5px;
+  font-size: .85rem;
+  font-weight: 650;
+}
+
+.reading-notes-excerpt blockquote {
+  margin: 0;
+  font-family: "Songti SC", SimSun, serif;
+  font-size: 1.06rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.reading-notes-review-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  list-style: none;
+}
+
+.reading-notes-review-summary::-webkit-details-marker {
+  display: none;
+}
+
+.reading-notes-review-summary::after {
+  content: '';
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 3px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.reading-notes-discussion[open] > .reading-notes-review-summary::after {
+  transform: rotate(45deg);
+}
+
+.reading-notes-review-summary h4 {
+  margin: 0;
+  font-size: .98rem;
+}
+
+.reading-notes-review-summary .record-meta {
+  margin-inline-start: 5px;
+  font-weight: 400;
+}
+
+.reading-notes-review-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.reading-notes-review-toolbar button,
+.reading-notes-review button {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: .86rem;
+}
+
+.reading-notes-review {
+  padding: 9px 0 3px;
+  border-bottom: 1px solid var(--line);
+}
+
+.reading-notes-review:last-child {
+  border-bottom: 0;
+}
+
+.reading-notes-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 9px;
+}
+
+.reading-notes-review-meta strong[data-author="user"] {
+  color: var(--reading-ink);
+}
+
+.reading-notes-review-meta strong[data-author="char"] {
+  color: var(--ocean);
+}
+
+.reading-notes-review-meta time {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.reading-notes-review button {
+  margin: 4px 0 0 -5px;
+}
+
+.reading-notes-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 8px;
+}
+
+.reading-notes-delete p {
+  margin-inline-end: auto;
+}
+
+.reading-notes-subtle {
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.reading-notes-danger {
+  color: #a13736;
+}
+
+.reading-notes-form fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.reading-notes-form legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-weight: 680;
+  font-size: 1.1rem;
+}
+
+.reading-notes-discussion .reading-notes-form {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+}
+
+.reading-notes-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.reading-notes-fields small,
+.reading-notes-form [data-initial-review] small {
+  font-weight: 400;
+}
+
+.reading-notes-empty {
+  grid-column: 1 / -1;
+  padding-top: 12px;
+}
+
+.reading-notes-status {
+  margin-top: 8px;
+}
+
+.reading-notes-status:empty {
+  margin-top: 0;
+  min-height: 0;
+}
+
+@media (max-width: 590px) {
+  .reading-notes-spread { display: block; }
+  .reading-notes-index { padding-inline-end: 0; padding-bottom: 10px; }
+  .reading-notes-index ul { max-height: 12rem; }
+  .reading-notes-page { padding-inline-start: 0; border-inline-start: 0; border-top: 1px solid var(--line); }
+}
+
+@media (pointer: coarse) {
+  #reading-notes button { min-height: 44px; }
+  #reading-notes :is(input, textarea) { font-size: 16px; }
+}

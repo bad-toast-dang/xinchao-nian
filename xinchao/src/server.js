@@ -23,7 +23,7 @@ import { OAuthProvider } from './oauth-provider.js';
 import { recordHandoffNote } from './handoff-notes.js';
 import { DashboardAuth } from './dashboard-auth.js';
 import { buildConnectionManifest, buildDashboardSnapshot } from './dashboard-projection.js';
-import { BRIDGE_SERVER_PROTOCOL, BRIDGE_STREAM_PROTOCOL, BridgeQueue, bridgeDeliveryFromDashboard } from './bridge-queue.js';
+import { BRIDGE_SERVER_PROTOCOL, BRIDGE_STREAM_PROTOCOL, BridgeQueue, bridgeDeliveryFromDashboard, createBridgeNoticeFlusher } from './bridge-queue.js';
 import { CabinStore } from './cabin-store.js';
 import { createRelevanceShadow, noteRecentTurn } from './relevance-shadow.js';
 import { guardTag, loadInteractionRules, splitExchange } from './interaction-rules.js';
@@ -39,6 +39,12 @@ import { DRIVE_KEYS as DRIVE_KEY_LIST, DRIVE_SHORT, driveLevel } from './dimensi
 import { bodyLine, computeVitals, normalizeOffset } from './pulse.js';
 import { NowLines } from './now-lines.js';
 import { STREAM_MAX_CLIENTS, diffEvents } from './state-stream.js';
+import { loadWishShelfConfig, newWishShelfState, WishShelf } from '../../xianchao_extentsions/wish-shelf/store.mjs';
+import { WISH_SHELF_ROUTE, wishShelfRequest } from '../../xianchao_extentsions/wish-shelf/http.mjs';
+import { wishShelfDelivery } from '../../xianchao_extentsions/wish-shelf/notifications.mjs';
+import { newReadingNotesState, ReadingNotes } from '../../xianchao_extentsions/reading-notes/store.mjs';
+import { READING_NOTES_ROUTE, readingNotesRequest } from '../../xianchao_extentsions/reading-notes/http.mjs';
+import { readingReviewDelivery } from '../../xianchao_extentsions/reading-notes/notifications.mjs';
 
 // 情绪 → 记忆：只在开关打开时把此刻情绪坐标交给 OB 做共振排序。
 function emotionForOmbre(state) {
@@ -91,6 +97,18 @@ const dashboardAuth = new DashboardAuth({
 });
 const bridgeQueue = new BridgeQueue(config.bridge.statePath, config.bridge);
 const cabin = new CabinStore(config.cabin.statePath, config.cabin);
+const cabinDirectory = pathDirname(config.cabin.statePath);
+const cabinExtensions = await loadWishShelfConfig(process.env.WISH_SHELF_CONFIG_PATH);
+const wishShelf = new WishShelf(
+  new StateStore(pathJoin(cabinDirectory, 'wish-shelf.json'), newWishShelfState),
+  { ...cabinExtensions, noticeEnabled: config.bridge.enabled },
+);
+const readingNotes = new ReadingNotes(
+  new StateStore(pathJoin(cabinDirectory, 'reading-notes.json'), newReadingNotesState),
+  { people: cabinExtensions.people, noticeEnabled: config.bridge.enabled },
+);
+const flushWishNotices = createBridgeNoticeFlusher(wishShelf, bridgeQueue, (notice) => wishShelfDelivery(notice, cabinExtensions.people.user));
+const flushReadingNotices = createBridgeNoticeFlusher(readingNotes, bridgeQueue, (notice) => readingReviewDelivery(notice, cabinExtensions.people.user));
 const personality = new PersonalityStore(config.personalityPath);
 const bridgeStreams = new Set();
 await oauth.init();
@@ -711,6 +729,15 @@ async function publishReadyBridgeDeliveries() {
   }
 }
 
+async function publishBridgeWithCabinNotices() {
+  if (!config.bridge.enabled) return;
+  await Promise.all([
+    flushWishNotices().catch((error) => log('wish_notice_enqueue_failed', { message: error.message })),
+    flushReadingNotices().catch((error) => log('reading_notice_enqueue_failed', { message: error.message })),
+  ]);
+  await publishReadyBridgeDeliveries().catch((error) => log('bridge_publish_failed', { message: error.message }));
+}
+
 function mcpPath(url) {
   return url.pathname === '/mcp' || url.pathname.startsWith('/mcp/');
 }
@@ -741,6 +768,7 @@ function mcpAuthorized(request, url) {
 }
 
 async function body(request) {
+  request.setEncoding('utf8');
   let raw = '';
   for await (const chunk of request) {
     raw += chunk;
@@ -1316,7 +1344,7 @@ const server = createServer(async (request, response) => {
           clearInterval(heartbeat);
           bridgeStreams.delete(response);
         });
-        await publishReadyBridgeDeliveries();
+        await publishBridgeWithCabinNotices();
         return;
       }
       const deliveryMatch = url.pathname.match(/^\/bridge\/v1\/deliveries\/([^/]+)$/);
@@ -1368,6 +1396,16 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname.startsWith('/dashboard/api/')) {
       if (!dashboardAuth.validateRequest(request)) return send(response, 401, { error: 'unauthorized' });
+      if (url.pathname === WISH_SHELF_ROUTE) {
+        const result = await wishShelfRequest(wishShelf, request.method, url.searchParams, () => body(request));
+        if (request.method !== 'GET' && result.status < 300) await publishBridgeWithCabinNotices();
+        return send(response, result.status, result.body, result.headers);
+      }
+      if (url.pathname === READING_NOTES_ROUTE) {
+        const result = await readingNotesRequest(readingNotes, request.method, url.searchParams, () => body(request));
+        if (result.body.review) await publishBridgeWithCabinNotices();
+        return send(response, result.status, result.body, result.headers);
+      }
       if (url.pathname === '/dashboard/api/interactions') {
         if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' }, { Allow: 'POST' });
         try {
@@ -1555,6 +1593,8 @@ const server = createServer(async (request, response) => {
         personalityAnchorUpdate: async (input) => personality.updateAnchors(input),
         cabinInbox: async () => cabin.aiInbox({ markRead: true }),
         cabinNote: async (note) => cabin.addNote({ ...note, from: 'ai', locked: false }),
+        wishShelf: (input) => wishShelf.execute(input, 'char'),
+        readingNotes: (input) => readingNotes.execute(input, 'char'),
         // 公共留言板：只有配了令牌才把 board_post / board_read 工具暴露出来 / 接受调用。
         boardEnabled: boardEnabled(config),
         boardPost: async ({ content }) => postBoardMessage(config, content),
@@ -1773,14 +1813,17 @@ server.listen(config.port, '0.0.0.0', async () => {
       log('pending_retired', { migrated: leftovers.length });
     }
   } catch (error) { log('pending_migration_failed', { message: error.message }); }
-  if (config.bridge.enabled) await bridgeQueue.init();
+  if (config.bridge.enabled) {
+    await bridgeQueue.init();
+    void publishBridgeWithCabinNotices();
+  }
   log('service_started', { port: config.port, shadow: config.shadowMode, modelEnabled: config.model.enabled, barkEnabled: config.bark.enabled, bridgeEnabled: config.bridge.enabled });
 });
 
 const timer = setInterval(() => runCycle().catch((error) => log('cycle_failed', { message: error.message })), config.settleIntervalMinutes * 60_000);
 timer.unref();
 
-const bridgeTimer = setInterval(() => publishReadyBridgeDeliveries().catch((error) => log('bridge_publish_failed', { message: error.message })), config.bridge.pollSeconds * 1000);
+const bridgeTimer = setInterval(publishBridgeWithCabinNotices, config.bridge.pollSeconds * 1000);
 bridgeTimer.unref();
 
 const attentionTimer = setInterval(() => attention.tick().catch((error) => log('attention_failed', { message: error.message })), 5 * 60_000);

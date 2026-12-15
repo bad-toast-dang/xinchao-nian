@@ -1,0 +1,12 @@
+{
+  "people": {
+    "user": "用户",
+    "char": "伙伴"
+  },
+  "categories": [
+    { "id": "far-away", "label": "一起去远方" },
+    { "id": "at-home", "label": "窝在家里" },
+    { "id": "workshop", "label": "极客工坊" },
+    { "id": "whims", "label": "奇思妙想" }
+  ]
+}

@@ -1,0 +1,14 @@
+**
+!xinchao/
+!xinchao/package.json
+!xinchao/src/
+!xinchao/src/**
+!xinchao/configs/
+!xinchao/configs/**
+xinchao/configs/cabin.local.json
+!xianchao_extentsions/
+!xianchao_extentsions/wish-shelf/
+!xianchao_extentsions/wish-shelf/*.mjs
+!xianchao_extentsions/wish-shelf/config.json
+!xianchao_extentsions/reading-notes/
+!xianchao_extentsions/reading-notes/*.mjs

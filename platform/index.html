@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>心潮·念</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/extensions/wish-shelf/widget.css">
+  <link rel="stylesheet" href="/extensions/reading-notes/widget.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/" aria-label="心潮·念首页"><span class="brand-mark" aria-hidden="true"></span>心潮<span class="brand-dot">·</span>念</a>
+      <nav id="navigation" aria-label="看板" hidden>
+        <button type="button" data-view="now" aria-pressed="true">此刻</button>
+        <button type="button" data-view="memory" aria-pressed="false">记忆</button>
+        <button type="button" data-view="cabin" aria-pressed="false">小屋</button>
+        <button type="button" data-view="delivery" aria-pressed="false">投递</button>
+      </nav>
+      <button id="logout" class="quiet-button" type="button" hidden>退出</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="sign-in" class="auth-card" aria-labelledby="login-title">
+      <div class="auth-mark" aria-hidden="true"><span></span></div>
+      <h1 id="login-title">进入私网看板</h1>
+      <button id="owner-login" type="button" disabled>以私网身份进入</button>
+      <details id="password-login">
+        <summary>使用看板口令</summary>
+        <form id="login-form">
+          <label for="access-token">看板口令</label>
+          <input id="access-token" name="accessToken" type="password" autocomplete="off" required disabled>
+          <button type="submit" disabled>进入看板</button>
+        </form>
+      </details>
+      <p id="login-status" class="status" role="status">正在检查会话…</p>
+    </section>
+
+    <div id="dashboard" hidden>
+      <div class="toolbar">
+        <p id="view-status" class="status" role="status"></p>
+        <button id="refresh" type="button" class="quiet-button">刷新</button>
+      </div>
+
+      <section id="view-now" aria-labelledby="now-title">
+        <div class="hero">
+          <div class="hero-rings" aria-hidden="true"></div>
+          <div class="hero-content">
+            <h1 id="now-title" tabindex="-1">此刻</h1>
+            <p id="current-emotion" class="hero-emotion"></p>
+            <p id="current-cause" class="hero-cause"></p>
+            <dl id="current-facts" class="facts"></dl>
+          </div>
+        </div>
+        <div class="panel main-panel">
+          <h2>驱力</h2>
+          <div id="drives" class="drives"></div>
+        </div>
+        <div class="column-grid">
+          <section class="panel" aria-labelledby="marks-title"><h2 id="marks-title">情绪浮标</h2><ul id="marks" class="record-list"></ul></section>
+          <section class="panel" aria-labelledby="thought-title"><h2 id="thought-title">念头与信号</h2><ul id="thoughts" class="record-list"></ul></section>
+          <section class="panel" aria-labelledby="dream-title"><h2 id="dream-title">梦</h2><ul id="dreams" class="record-list"></ul></section>
+          <section class="panel" aria-labelledby="awareness-title"><h2 id="awareness-title">自我觉察</h2><ul id="awareness" class="record-list"></ul></section>
+          <section class="panel" aria-labelledby="personality-title"><h2 id="personality-title">性格内核</h2><ul id="personality" class="record-list"></ul></section>
+        </div>
+      </section>
+
+      <section id="view-memory" aria-labelledby="memory-title" hidden>
+        <div class="page-title"><h1 id="memory-title" tabindex="-1">记忆</h1><p id="memory-count" class="muted"></p></div>
+        <section class="panel" aria-label="记忆列表">
+          <div class="filter-row">
+            <label>关键词<input id="memory-search" type="search" placeholder="搜索标题或标签" autocomplete="off"></label>
+            <label>记忆域<select id="memory-domain"><option value="">全部</option></select></label>
+          </div>
+          <ul id="memory-list" class="record-list"></ul>
+        </section>
+        <dialog id="memory-dialog" aria-labelledby="memory-preview-title">
+          <div class="dialog-header">
+            <h2 id="memory-preview-title">原文预览</h2>
+            <form method="dialog"><button type="submit" class="quiet-button" autofocus>关闭</button></form>
+          </div>
+          <p id="memory-preview" class="record-text muted" role="status"></p>
+        </dialog>
+      </section>
+
+      <section id="view-cabin" aria-labelledby="cabin-title" hidden>
+        <div class="page-title"><h1 id="cabin-title" tabindex="-1">小屋</h1></div>
+        <div class="cabin-cards">
+          <details class="panel cabin-card wish-shelf" open>
+            <summary class="cabin-card-summary"><h2>心愿置物架</h2></summary>
+            <div id="wish-shelf" class="cabin-card-body"></div>
+          </details>
+          <details id="reading-notes-card" class="panel cabin-card">
+            <summary class="cabin-card-summary"><h2>读书笔记</h2></summary>
+            <div id="reading-notes" class="cabin-card-body"></div>
+          </details>
+          <details class="panel cabin-card">
+            <summary class="cabin-card-summary"><h2>账本</h2></summary>
+            <div class="cabin-card-body">
+              <p id="ledger-totals" class="muted"></p>
+              <form id="ledger-form" class="action-form">
+                <label>事项<input name="item" maxlength="500" required></label>
+                <div class="filter-row">
+                  <label>类别<select name="type"><option value="expense">支出</option><option value="income">收入</option></select></label>
+                  <label>金额<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" required></label>
+                </div>
+                <label>日期<input name="date" type="date"></label>
+                <button type="submit">记入账本</button>
+                <p class="status" role="status"></p>
+              </form>
+              <ul id="ledger" class="record-list"></ul>
+            </div>
+          </details>
+          <details class="panel cabin-card">
+            <summary class="cabin-card-summary"><h2>信箱</h2></summary>
+            <div class="cabin-card-body">
+              <form id="letter-form" class="action-form">
+                <label>信的正文<textarea name="content" rows="3" maxlength="20000" required></textarea></label>
+                <label class="check-label"><input name="locked" type="checkbox" checked>上锁保存</label>
+                <button type="submit">存入信箱</button>
+                <p class="status" role="status"></p>
+              </form>
+              <ul id="letters" class="record-list"></ul>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section id="view-delivery" aria-labelledby="delivery-title" hidden>
+        <div class="page-title"><h1 id="delivery-title" tabindex="-1">投递</h1></div>
+        <div class="column-grid">
+          <section class="panel" aria-labelledby="interaction-title">
+            <h2 id="interaction-title">记录互动</h2>
+            <form id="interaction-form" class="action-form">
+              <label>互动类型<select name="interaction_type" required></select></label>
+              <button type="submit">记录</button>
+              <p class="status" role="status"></p>
+            </form>
+          </section>
+          <section class="panel" aria-labelledby="schedule-title">
+            <h2 id="schedule-title">便签与预约</h2>
+            <form id="delivery-form" class="action-form">
+              <label>便签<textarea name="message" rows="3" maxlength="1200" required></textarea></label>
+              <label>投递时间（留空即排队）<input name="deliver_after" type="datetime-local"></label>
+              <button type="submit">加入队列</button>
+              <p class="status" role="status"></p>
+            </form>
+          </section>
+        </div>
+        <section class="panel main-panel" aria-labelledby="queue-title">
+          <h2 id="queue-title">最近投递</h2>
+          <ul id="deliveries" class="record-list"></ul>
+        </section>
+      </section>
+    </div>
+  </main>
+  <noscript><p class="wrap">看板需要浏览器启用 JavaScript。</p></noscript>
+</body>
+</html>

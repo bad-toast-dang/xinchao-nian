@@ -5,3 +5,4 @@ xinchao/state/
 .DS_Store
 xinchao/configs/interaction-rules.json
 xinchao/configs/attention-rules.json
+xinchao/configs/cabin.local.json

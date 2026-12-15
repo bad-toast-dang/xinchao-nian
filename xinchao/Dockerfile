@@ -3,9 +3,11 @@ ARG NODE_IMAGE=node:20-alpine
 FROM ${NODE_IMAGE}
 
 WORKDIR /app
-COPY package.json ./
-COPY src ./src
-COPY configs ./configs
+COPY xinchao/package.json ./
+COPY xinchao/src ./src
+COPY xinchao/configs ./configs
+COPY xianchao_extentsions/wish-shelf/*.mjs xianchao_extentsions/wish-shelf/config.json /xianchao_extentsions/wish-shelf/
+COPY xianchao_extentsions/reading-notes/*.mjs /xianchao_extentsions/reading-notes/
 RUN mkdir -p /app/state && chown -R node:node /app
 
 USER node
