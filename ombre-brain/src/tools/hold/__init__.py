@@ -218,5 +218,6 @@ async def dispatch(
         why_remembered=why_remembered,
         meaning=meaning,
         media=media,
+        source=source,
     )
     return result

@@ -29,10 +29,12 @@ bucket_manager.py — 记忆桶的增删改查与多维索引
 import os
 import re
 import asyncio
+import hashlib
 import json
 import logging
 import math
 import shutil
+import threading
 import time
 import uuid
 from datetime import date, datetime
@@ -292,6 +294,8 @@ class BucketManager:
         self._last_file_state_check = 0.0
         self._external_changes_detected = 0
         self._last_external_change = ""
+        self._bucket_update_locks: dict[str, threading.Lock] = {}
+        self._bucket_update_locks_guard = threading.Lock()
 
     def attach_v3_runtime(self, runtime) -> None:
         self.v3_runtime = runtime
@@ -1432,6 +1436,153 @@ class BucketManager:
         )
 
         return True
+
+    @staticmethod
+    def content_digest(content: str) -> str:
+        """Compute canonical SHA-256 hex digest for bucket body text."""
+        return hashlib.sha256(str(content or "").encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def is_voice_editable_bucket(bucket: Optional[dict]) -> tuple[bool, str]:
+        """Allow conditional snippet updates only on active ordinary dynamic buckets."""
+        if not bucket:
+            return False, "not_found"
+        meta = bucket.get("metadata") or {}
+        if meta.get("deleted_at") or parse_bool(meta.get("tombstone", False), default=False):
+            return False, "archived"
+        if parse_bool(meta.get("pinned", False), default=False) or parse_bool(
+            meta.get("protected", False), default=False
+        ):
+            return False, "pinned_or_protected"
+        if parse_bool(meta.get("dont_surface", False), default=False):
+            return False, "dont_surface"
+        if parse_bool(meta.get("digested", False), default=False):
+            return False, "digested"
+        btype = str(meta.get("type") or "dynamic").strip().lower()
+        if btype != "dynamic":
+            return False, f"disallowed_type:{btype}"
+        return True, "ok"
+
+    def _get_bucket_lock(self, bucket_id: str) -> threading.Lock:
+        with self._bucket_update_locks_guard:
+            lock = self._bucket_update_locks.get(bucket_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._bucket_update_locks[bucket_id] = lock
+            return lock
+
+    async def update_snippet(
+        self,
+        bucket_id: str,
+        *,
+        expected_digest: str,
+        old_snippet: str,
+        new_snippet: str,
+        version_summary: str = "",
+    ) -> dict[str, Any]:
+        """Conditionally replace one unique snippet inside an active dynamic bucket.
+
+        Re-reads the full record inside a per-bucket critical section, verifies the
+        original full-body digest, ensures ``old_snippet`` occurs exactly once,
+        and persists through ``update(content=...)`` without overwriting sibling
+        facts in a merged bucket.
+        """
+        bid = str(bucket_id or "").strip()
+        expected = str(expected_digest or "").strip().lower()
+        old_text = self._sanitize_text(str(old_snippet or ""))
+        new_text = self._sanitize_text(str(new_snippet or ""))
+        if not bid or not expected or not old_text or not new_text:
+            return {"ok": False, "error": "invalid_arguments"}
+        if old_text == new_text:
+            return {"ok": False, "error": "unchanged_snippet"}
+
+        lock_dir = os.path.join(self.base_dir, ".locks")
+        os.makedirs(lock_dir, exist_ok=True)
+        lock_file = os.path.join(
+            lock_dir,
+            f"snippet-{hashlib.sha256(bid.encode('utf-8')).hexdigest()[:16]}.lock",
+        )
+        thread_lock = self._get_bucket_lock(bid)
+
+        while not thread_lock.acquire(blocking=False):
+            await asyncio.sleep(0.005)
+        fd = None
+        try:
+            deadline = time.monotonic() + 10.0
+            while True:
+                try:
+                    fd = os.open(lock_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    break
+                except FileExistsError:
+                    try:
+                        if time.time() - os.stat(lock_file).st_mtime > 30.0:
+                            os.unlink(lock_file)
+                            continue
+                    except OSError:
+                        pass
+                    if time.monotonic() >= deadline:
+                        return {"ok": False, "conflict": True, "error": "lock_timeout"}
+                    await asyncio.sleep(0.01)
+
+            file_path = self._find_bucket_file(bid)
+            if not file_path:
+                return {"ok": False, "error": "not_found"}
+            if os.path.commonpath(
+                [os.path.abspath(self.archive_dir), os.path.abspath(file_path)]
+            ) == os.path.abspath(self.archive_dir):
+                return {"ok": False, "error": "archived"}
+
+            bucket = await self.get(bid)
+            allowed, reason = self.is_voice_editable_bucket(bucket)
+            if not allowed:
+                return {"ok": False, "error": reason}
+
+            current_content = str((bucket or {}).get("content") or "")
+            current_digest = self.content_digest(current_content)
+            if current_digest != expected:
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "error": "concurrent_modification",
+                    "current_digest": current_digest,
+                }
+
+            occurrences = current_content.count(old_text)
+            if occurrences == 0:
+                return {"ok": False, "error": "snippet_not_found"}
+            if occurrences > 1:
+                return {"ok": False, "error": "ambiguous_snippet", "occurrences": occurrences}
+
+            updated_content = current_content.replace(old_text, new_text, 1)
+            self._validate_bucket_content(updated_content)
+
+            ok = await self.update(bid, content=updated_content)
+            if not ok:
+                return {"ok": False, "error": "update_failed"}
+
+            verified = await self.get(bid)
+            verified_content = str((verified or {}).get("content") or "")
+            if new_text not in verified_content:
+                return {"ok": False, "error": "post_write_verification_failed"}
+
+            return {
+                "ok": True,
+                "bucket_id": bid,
+                "digest": self.content_digest(verified_content),
+                "version_summary": str(version_summary or "").strip()[:200],
+                "content": verified_content,
+            }
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                try:
+                    os.unlink(lock_file)
+                except OSError:
+                    pass
+            thread_lock.release()
 
     # ---------------------------------------------------------
     # Wikilink injection — DISABLED

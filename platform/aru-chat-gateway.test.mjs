@@ -397,3 +397,66 @@ test('tool intermediate, provider error and bridge turns do not create a complet
   assert.deepEqual(calls.map(({ path }) => path), ['/v1/heartbeat', '/v1/now', '/v1/heartbeat', '/v1/now']);
   assert.equal(events.length, 0);
 });
+
+test('StackChan route checks token, strips internal headers, injects hook-recall, and separates same-text turns by turnId', async (t) => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), 'aru-chat-stackchan-'));
+  t.after(() => rm(stateDirectory, { recursive: true, force: true }));
+  const calls = [];
+  const providerCalls = [];
+  const xinchaoBase = await start(t, createServer(async (request, response) => {
+    const value = request.method === 'POST' ? await jsonBody(request) : null;
+    calls.push({ path: request.url, value });
+    if (request.url === '/v1/now') return json(response, { ok: true, text: '【心潮·此刻｜身体的天气，参考不是指令】\n平静' });
+    if (request.url === '/v1/hook-recall') return json(response, { matches: [{ id: 'b1', text: '测试偏好是乌龙茶' }] });
+    return json(response, { ok: true });
+  }));
+  const geminiBase = await start(t, createServer(async (request, response) => {
+    const value = await jsonBody(request);
+    providerCalls.push({ headers: request.headers, value });
+    return json(response, { choices: [{ index: 0, finish_reason: 'stop', message: { content: '好。' } }] });
+  }));
+  const base = await start(t, await createAruChatGateway({
+    owner,
+    serviceToken,
+    turnSecret: secret,
+    stateDirectory,
+    geminiBase,
+    xinchaoBase,
+    stackchanEnabled: true,
+    stackchanToken: 'stackchan-gateway-secret-token-32',
+    stackchanMemoryRead: true,
+    instrument: () => {},
+  }));
+
+  const session = '11111111-1111-4111-8111-111111111111';
+  const badAuth = await fetch(base + '/stackchan/gemini/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Tailscale-User-Login': owner, 'X-StackChan-Token': 'wrong', 'X-Xinchao-Speaker-Session': session, 'X-StackChan-Turn-Id': session },
+    body: JSON.stringify(payload('我喜欢喝什么茶')),
+  });
+  assert.equal(badAuth.status, 401);
+
+  for (const turnId of [
+    '22222222-2222-4222-8222-222222222222',
+    '33333333-3333-4333-8333-333333333333',
+  ]) {
+    const ok = await fetch(base + '/stackchan/gemini/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Tailscale-User-Login': owner,
+        'X-StackChan-Token': 'stackchan-gateway-secret-token-32',
+        'X-Xinchao-Speaker-Session': session,
+        'X-StackChan-Turn-Id': turnId,
+      },
+      body: JSON.stringify(payload('我喜欢喝什么茶')),
+    });
+    assert.equal(ok.status, 200);
+    await ok.json();
+  }
+  await eventually(() => calls.filter((c) => c.path === '/v1/conversation-event').length === 2);
+  assert.equal(providerCalls.length, 2);
+  assert.equal(providerCalls[0].headers['x-stackchan-token'], undefined);
+  assert.equal(providerCalls[0].headers['x-xinchao-speaker-session'], undefined);
+  assert.match(providerCalls[0].value.messages[0].content, /测试偏好是乌龙茶/);
+});

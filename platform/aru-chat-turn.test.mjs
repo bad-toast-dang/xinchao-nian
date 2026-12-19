@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { completionText, createCompletionObserver, isAruOpeningTurn, userTurn, withNow } from './aru-chat-turn.mjs';
+import { completionText, createCompletionObserver, isAruOpeningTurn, mayInjectRecall, relatedMemoryText, userTurn, withNow } from './aru-chat-turn.mjs';
 
 const SECRET = 'synthetic-turn-test-key';
 const PROFILE = 'testing-room';
@@ -292,4 +292,19 @@ test('visible completion content is bounded and JSON captures only a successful 
   assert.equal(completionText({ choices: [{ ...choices[1], message: { ...choices[1].message, tool_calls: [{ id: 'test' }] } }] }), null);
   assert.equal(completionText({ choices: [{ ...choices[1], finish_reason: 'length' }] }), null);
   assert.equal(completionText({ choices: [{ ...choices[1], finish_reason: null }] }), null);
+});
+
+test('relatedMemoryText dedupes, strips bucket ids, bounds size, and mayInjectRecall enables stackchan recall', () => {
+  const formatted = relatedMemoryText([
+    { id: 'b1', text: '[bucket_id:b1] 用户喜欢乌龙茶' },
+    { id: 'b1', text: '用户喜欢乌龙茶' },
+    { id: 'b2', text: '二'.repeat(600) },
+    { id: 'b3', text: '第三条' },
+    { id: 'b4', text: '第四条不应纳入' },
+  ]);
+  assert.ok(formatted.includes('仅作背景资料'));
+  assert.doesNotMatch(formatted, /bucket_id/);
+  assert.doesNotMatch(formatted, /第四条/);
+  assert.equal(mayInjectRecall({ text: '记得吗', continuation: false }, { speaker: true, stackchan: true }), true);
+  assert.equal(mayInjectRecall({ text: '记得吗', continuation: false }, { speaker: true }), false);
 });

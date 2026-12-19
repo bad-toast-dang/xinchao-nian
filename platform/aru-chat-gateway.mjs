@@ -1,9 +1,10 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { completionText, createCompletionObserver, openingContextText, userTurn, withNow, withTurnText } from './aru-chat-turn.mjs';
+import { completionText, createCompletionObserver, mayInjectRecall, openingContextText, relatedMemoryText, userTurn, withNow, withTurnText } from './aru-chat-turn.mjs';
 import { importantMemory } from './aru-chat-memory.mjs';
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -12,13 +13,21 @@ const MAX_PENDING = 32;
 const MAX_TURNS = 1024;
 const TURN_TTL = 24 * 60 * 60 * 1000;
 const MAX_CHAT_MS = 240_000;
-const ROUTE = /^\/(speaker\/)?(gemini|deepseek)\/v1\/(models|chat\/completions)$/;
+const ROUTE = /^\/(?:(speaker|stackchan)\/)?(gemini|deepseek)\/v1\/(models|chat\/completions)$/;
 const SPEAKER_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CONNECT_TIMEOUT_MS = 1200;
 const CONTEXT_TIMEOUT_MS = 10_000;
 const CONTEXT_TTL = 15 * 60 * 1000;
 const SOURCE = 'aru-chat-hook';
 const OPENING_TIMEOUT_PROMPT = '【心潮·首轮交接补取】这是新对话的第一轮。回复前，通过心潮 MCP 调用一次 xinchao_context，参数为 {"mode":"session_start","scope":"aru_opening","force":true}。读完开场交接再回答当前消息。若工具不支持这些参数或调用失败，直接回复。';
+const RECALL_UNAVAILABLE_PROMPT = '【心潮·记忆召回提示】当前长期记忆检索暂不可用。如果用户明确问到过去的个人记忆，请如实说明暂时查不到，不要编造或当作确定事实。';
+
+function safeTokenEqual(expected, supplied) {
+  if (typeof expected !== 'string' || typeof supplied !== 'string' || !expected || !supplied) return false;
+  const a = createHash('sha256').update(expected).digest();
+  const b = createHash('sha256').update(supplied).digest();
+  return timingSafeEqual(a, b);
+}
 
 function response(outgoing, status, json) {
   outgoing.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -45,6 +54,7 @@ export async function createAruChatGateway({
   geminiBase = 'http://127.0.0.1:4180', deepseekBase = 'https://api.deepseek.com',
   xinchaoBase = 'http://127.0.0.1:18110',
   nowProviders = [], contextProviders = [], speakerEnabled = false,
+  stackchanEnabled = false, stackchanToken = '', stackchanMemoryRead = true,
   contextTimeoutMs = CONTEXT_TIMEOUT_MS,
   instrument = (name, fields) => console.log(JSON.stringify({ event: name, ...fields })),
 }) {
@@ -129,13 +139,14 @@ export async function createAruChatGateway({
     return entry.openingContext;
   }
 
-  async function beforeTurn(turn, { sessionId, provider, speaker }) {
+  async function beforeTurn(turn, turnScope) {
+    const { sessionId, provider, speaker, stackchan } = turnScope;
     const now = Date.now();
     const earlier = announced.get(turn.id);
     let entry = earlier && now - earlier.at < TURN_TTL ? earlier : null;
     if (!entry) {
       if (turn.continuation) return {};
-      entry = { at: now, snapshot: null, openingContext: null };
+      entry = { at: now, snapshot: null, openingContext: null, recall: null };
       announced.set(turn.id, entry);
       if (announced.size > MAX_TURNS) announced.delete(announced.keys().next().value);
       entry.heartbeat = xinchao('/v1/heartbeat', { body: { event_id: 'pre-' + turn.id, session_id: sessionId } }).catch(() => {
@@ -143,7 +154,7 @@ export async function createAruChatGateway({
       });
     }
     await entry.heartbeat;
-    const mayInjectNow = stateRecipients.has(provider);
+    const mayInjectNow = stateRecipients.has(provider) || Boolean(stackchan);
     if (mayInjectNow && !turn.continuation && !entry.snapshot) {
       entry.snapshot = xinchao('/v1/now').catch(() => {
         entry.snapshot = null;
@@ -151,12 +162,22 @@ export async function createAruChatGateway({
       });
     }
     const mayInjectContext = !speaker && contextRecipients.has(provider) && (turn.opening || turn.continuation);
-    const [snapshot, openingContext] = await Promise.all([
+    const shouldRecall = Boolean(stackchan && stackchanMemoryRead && mayInjectRecall(turn, turnScope));
+    if (shouldRecall && !entry.recall) {
+      entry.recall = xinchao('/v1/hook-recall', { body: { query: turn.text }, timeout: 5000 })
+        .then((res) => ({ ok: true, text: relatedMemoryText(res?.matches) }))
+        .catch(() => {
+          instrument('aru_chat_hook_recall_unavailable', { provider });
+          return { ok: false, text: '' };
+        });
+    }
+    const [snapshot, openingContext, recall] = await Promise.all([
       mayInjectNow ? entry.snapshot : null,
       mayInjectContext ? readOpeningContext(turn, entry) : null,
+      shouldRecall ? entry.recall : null,
     ]);
     const current = openingContext?.expiresAt > Date.now() ? openingContext : null;
-    return { snapshot, context: current?.text, fallback: turn.opening && current?.timedOut };
+    return { snapshot, context: current?.text, fallback: turn.opening && current?.timedOut, recall };
   }
 
   async function finishTurn({ turn, turnScope, visible }) {
@@ -219,14 +240,26 @@ export async function createAruChatGateway({
     }
     const route = ROUTE.exec(incoming.url ?? '');
     if (!route) return errorResponse(outgoing, 404, 'Unknown provider endpoint');
-    const [, speakerRoute, provider, resource] = route;
-    const speaker = Boolean(speakerRoute);
+    const [, routeGroup, provider, resource] = route;
+    const speaker = routeGroup === 'speaker';
+    const stackchan = routeGroup === 'stackchan';
     const isChat = resource !== 'models';
     if (speaker && (!speakerEnabled || !isChat)) return errorResponse(outgoing, 404, 'Unknown provider endpoint');
+    if (stackchan && (!stackchanEnabled || !isChat)) return errorResponse(outgoing, 404, 'Unknown provider endpoint');
     if (incoming.method !== (isChat ? 'POST' : 'GET')) return errorResponse(outgoing, 405, 'Method not allowed');
+    if (stackchan) {
+      const suppliedToken = incoming.headers['x-stackchan-token'];
+      if (!stackchanToken || stackchanToken.length < 16 || !safeTokenEqual(stackchanToken, String(suppliedToken ?? ''))) {
+        return errorResponse(outgoing, 401, 'Invalid StackChan gateway token');
+      }
+    }
     const speakerSession = incoming.headers['x-xinchao-speaker-session'];
-    if (speaker && !SPEAKER_SESSION.test(speakerSession ?? '')) {
+    if ((speaker || stackchan) && !SPEAKER_SESSION.test(speakerSession ?? '')) {
       return errorResponse(outgoing, 400, 'Speaker session is required');
+    }
+    const stackChanTurnId = incoming.headers['x-stackchan-turn-id'];
+    if (stackchan && !SPEAKER_SESSION.test(stackChanTurnId ?? '')) {
+      return errorResponse(outgoing, 400, 'StackChan turn id is required');
     }
     const headers = {};
     if (provider === 'gemini') headers['Tailscale-User-Login'] = owner;
@@ -253,16 +286,23 @@ export async function createAruChatGateway({
         try { payload = await requestBody(incoming); } catch { return errorResponse(outgoing, 400, 'Invalid JSON'); }
         if (payload === null) { incoming.resume(); return errorResponse(outgoing, 413, 'Chat request too large'); }
         if (!payload || !Array.isArray(payload.messages)) return errorResponse(outgoing, 400, 'Expected chat messages');
-        turnScope = speaker
-          ? { profile: { id: 'lan-oh2p', conversationId: speakerSession }, sessionId: 'oh2p-' + speakerSession, provider, speaker }
-          : { profile: 'lan-aru-hooks', sessionId: 'aru-hook-lan', provider };
-        turn = userTurn(payload, turnScope.profile, turnSecret);
+        turnScope = stackchan
+          ? { profile: { id: 'stackchan', conversationId: speakerSession }, sessionId: 'stackchan-' + speakerSession, provider, speaker: true, stackchan: true, turnId: stackChanTurnId }
+          : speaker
+            ? { profile: { id: 'lan-oh2p', conversationId: speakerSession }, sessionId: 'oh2p-' + speakerSession, provider, speaker }
+            : { profile: 'lan-aru-hooks', sessionId: 'aru-hook-lan', provider };
+        turn = userTurn(payload, turnScope.profile, turnSecret, stackchan ? { turnId: stackChanTurnId } : undefined);
         if (turn) {
-          const { snapshot, context, fallback } = await beforeTurn(turn, turnScope);
+          const { snapshot, context, fallback, recall } = await beforeTurn(turn, turnScope);
           const withState = withNow(payload, turn, snapshot);
-          const enriched = withTurnText(withState, turn, context);
+          const withRecall = recall?.text
+            ? withTurnText(withState, turn, recall.text)
+            : (stackchan && stackchanMemoryRead && recall && !recall.ok && /记得|记忆|喜欢|之前|上次|刚才/.test(turn.text))
+              ? withTurnText(withState, turn, RECALL_UNAVAILABLE_PROMPT)
+              : withState;
+          const enriched = withTurnText(withRecall, turn, context);
           nowInjected = withState !== payload;
-          contextInjected = enriched !== withState;
+          contextInjected = enriched !== withRecall;
           payload = fallback ? withTurnText(enriched, turn, OPENING_TIMEOUT_PROMPT) : enriched;
           fallbackInjected = payload !== enriched;
         }
@@ -331,12 +371,17 @@ export async function createAruChatGateway({
 
 async function main() {
   const credential = (file) => readFile(join(process.env.CREDENTIALS_DIRECTORY, file), 'utf8').then((text) => text.trim());
+  const optionalCredential = (file) => credential(file).catch(() => '');
   const providers = (name) => (process.env[name] ?? '').split(',').map((provider) => provider.trim()).filter((provider) => ['gemini', 'deepseek'].includes(provider));
+  const stackchanToken = (process.env.STACKCHAN_GATEWAY_TOKEN ?? '').trim() || await optionalCredential('stackchan-gateway-token');
   const server = await createAruChatGateway({
     owner: process.env.XINCHAO_TAILSCALE_OWNER?.trim(), serviceToken: await credential('xinchao-service-token'),
     turnSecret: await credential('turn-secret'), stateDirectory: process.env.STATE_DIRECTORY,
     nowProviders: providers('ARU_CHAT_NOW_PROVIDERS'), contextProviders: providers('ARU_CHAT_CONTEXT_PROVIDERS'),
     speakerEnabled: process.env.ARU_CHAT_SPEAKER_ENABLED === 'true',
+    stackchanEnabled: process.env.STACKCHAN_ENABLED === 'true',
+    stackchanToken,
+    stackchanMemoryRead: process.env.STACKCHAN_MEMORY_READ !== 'false',
   });
   server.on('error', fail).listen(18115, '127.0.0.1');
 }

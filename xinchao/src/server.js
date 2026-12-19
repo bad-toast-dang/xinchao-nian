@@ -14,6 +14,7 @@ import { selectUniqueBark } from './bark-dedupe.js';
 import { StateStore } from './state-store.js';
 import { ModelClient } from './model-client.js';
 import { OmbreClient, parseSurfacedDomains } from './ombre-client.js';
+import { createHookRecallHandler } from './hook-recall.js';
 import { BarkClient } from './bark-client.js';
 import { readOmbreHeartbeat } from './heartbeat-store.js';
 import { buildContextEnvelope, contextDeliveryState, recordContextDelivery, buildNowCompact } from './context-envelope.js';
@@ -65,6 +66,7 @@ const dreamModel = new ModelClient({
   name: config.dreamModel.name || config.model.name,
 });
 const ombre = new OmbreClient(config.ombre);
+const handleHookRecall = createHookRecallHandler({ ombre, readEnabled: config.ombre.readEnabled });
 const blackBox = new BlackBox(config.box.statePath);
 const drivePromptStore = new DrivePromptStore(config.bridge.drivePromptsStatePath);
 const drivePool = new DrivePool(config.bridge.drivePoolPath);
@@ -1622,6 +1624,17 @@ const server = createServer(async (request, response) => {
       if (config.emotionLabelBasis && built.ok && built.text.includes('底色：')) axesShownDay = localDayAndHour(now, config.settle.timeZone).day;
       if (built.ok) for (const k of built.memoryCauseKeys ?? []) memoryCauseShown.add(k);
       return send(response, 200, built);
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/hook-recall') {
+      const result = await handleHookRecall(await body(request));
+      return send(response, result.status, result.body);
+    }
+    if (request.method === 'GET' && url.pathname.startsWith('/v1/hook-bucket/')) {
+      const id = decodeURIComponent(url.pathname.slice('/v1/hook-bucket/'.length)).trim();
+      if (!config.ombre.readEnabled) return send(response, 503, { error: 'ombre read disabled' });
+      const record = await ombre.hookBucket(id);
+      if (!record?.id) return send(response, record?.error === 'invalid_id' ? 400 : 404, record || { error: 'not_found' });
+      return send(response, 200, record);
     }
     if (request.method === 'GET' && url.pathname === '/v1/context') {
       if (!config.context.enabled) return send(response, 503, { error: 'context envelope disabled' });

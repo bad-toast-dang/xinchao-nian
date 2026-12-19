@@ -3,5 +3,7 @@ buckets/
 xinchao/state/
 *.log
 .DS_Store
+__pycache__/
+*.pyc
 xinchao/configs/interaction-rules.json
 xinchao/configs/attention-rules.json

@@ -29,6 +29,7 @@ import asyncio
 
 from .. import _runtime as rt
 from .._common import merge_or_create, check_duplicate_for, check_plan_resolution
+from .metadata import resolve_hold_metadata
 
 
 async def store_core(
@@ -40,24 +41,14 @@ async def store_core(
     why_remembered: str,
     meaning: str = "",
     media: list | None = None,
+    source: str = "",
 ) -> str:
-    metadata_fallback = False
-    try:
-        analysis = await rt.dehydrator.analyze(content)
-    except Exception as e:
-        metadata_fallback = True
-        rt.logger.warning(
-            "hold metadata analysis failed; preserving raw content with local defaults / "
-            f"hold 打标失败，使用本地默认元数据并原样保存正文: {type(e).__name__}: {e}"
-        )
-        default_analysis = getattr(rt.dehydrator, "_default_analysis", None)
-        analysis = default_analysis() if callable(default_analysis) else {
-            "domain": ["未分类"],
-            "valence": 0.5,
-            "arousal": 0.3,
-            "tags": [],
-            "suggested_name": "",
-        }
+    analysis, _used_local, metadata_fallback = await resolve_hold_metadata(
+        content,
+        source=source,
+        dehydrator=rt.dehydrator,
+        logger=rt.logger,
+    )
 
     domain = analysis.get("domain") or ["未分类"]
     if not isinstance(domain, list):

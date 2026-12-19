@@ -91,6 +91,67 @@ export class OmbreClient {
     throw new Error('Ombre MCP call failed after session refresh');
   }
 
+  // Non-idempotent MCP write path (hold/trace): only refresh an expired session
+  // on explicit auth/session loss (401/404), never replay after ambiguous 400/timeouts.
+  async callWrite(name, args = {}, timeoutMs = 20000) {
+    await this.initialize();
+    try {
+      return await this.post({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }, true, timeoutMs);
+    } catch (error) {
+      if (!/HTTP (401|404)/.test(error.message)) throw error;
+      this.sessionId = null;
+      this.stateless = false;
+      await this.initialize();
+      return await this.post({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }, true, timeoutMs);
+    }
+  }
+
+  async hookRecall(query, timeoutMs = 8000) {
+    if (!this.config.readEnabled) return { matches: [], disabled: true };
+    const clean = String(query ?? '').trim();
+    if (!clean) return { matches: [] };
+    const url = new URL(this.config.url);
+    url.pathname = '/api/hook-recall';
+    url.search = '';
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Ombre-Caller': 'dynamic-mind',
+    };
+    if (this.config.token) headers.Authorization = `Bearer ${this.config.token}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ query: clean }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) throw new Error(`Ombre hook-recall failed: HTTP ${response.status}`);
+    const data = await response.json();
+    const rawMatches = Array.isArray(data?.matches) ? data.matches : [];
+    const matches = [];
+    for (const item of rawMatches.slice(0, 3)) {
+      const id = String(item?.id ?? '').trim();
+      const text = truncateUtf16(String(item?.text ?? '').trim(), 500);
+      if (id && text) matches.push({ id, text });
+    }
+    return { matches };
+  }
+
+  async hookBucket(bucketId, timeoutMs = 8000) {
+    if (!this.config.readEnabled) return { ok: false, error: 'not_configured' };
+    const id = String(bucketId ?? '').trim();
+    if (!/^[A-Za-z0-9._-]{1,160}$/.test(id)) return { ok: false, error: 'invalid_id' };
+    const url = new URL(this.config.url);
+    url.pathname = `/api/hook-bucket/${encodeURIComponent(id)}`;
+    url.search = '';
+    const headers = { Accept: 'application/json', 'X-Ombre-Caller': 'dynamic-mind' };
+    if (this.config.token) headers.Authorization = `Bearer ${this.config.token}`;
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status === 404) return { ok: false, error: 'not_found' };
+    if (!response.ok) throw new Error(`Ombre hook-bucket failed: HTTP ${response.status}`);
+    return await response.json();
+  }
+
   // 网关用：拉 OB 的 tools/list（供心潮念合并暴露 OB 记忆工具）。
   // 带会话刷新重试——OB 重启后旧 session 失效，第一次会失败；不重试的话 tools/list 会
   // 瞬态只剩心潮 3 个工具（OB 工具消失），直到下次拉取。tools/list 只读、重试安全。
@@ -512,6 +573,13 @@ export class OmbreToolError extends Error {
     this.tool = tool;
     this.unknownTool = /unknown tool/i.test(String(text));
   }
+}
+
+function truncateUtf16(text, limit) {
+  const s = String(text ?? '');
+  if (s.length <= limit) return s;
+  const last = s.charCodeAt(limit - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
 function parseMcp(text) {

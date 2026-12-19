@@ -12,12 +12,58 @@ web/search.py — 检索 / 重复 / 概念网络 / breath 调试
 ========================================
 """
 
+import hmac
+import os
+
 from starlette.requests import Request
 from starlette.responses import Response
 
 from ombrebrain.policy.surfacing import SurfacePolicyVM
 from tools._common import check_query_size
 from . import _shared as sh
+
+_HOOK_RECALL_MAX_MATCHES = 3
+_HOOK_RECALL_MAX_UTF16 = 500
+
+
+def _truncate_utf16(text: str, limit: int) -> str:
+    """Truncate text to at most ``limit`` UTF-16 code units without splitting surrogates."""
+    if limit <= 0 or not text:
+        return ""
+    units = 0
+    chars: list[str] = []
+    for ch in text:
+        step = 2 if ord(ch) > 0xFFFF else 1
+        if units + step > limit:
+            break
+        chars.append(ch)
+        units += step
+    return "".join(chars)
+
+
+def _require_sidecar_or_session_auth(request: Request) -> Response | None:
+    """Require valid sidecar Bearer token or authenticated dashboard session."""
+    from starlette.responses import JSONResponse
+    configured = os.environ.get("OMBRE_MCP_SERVICE_TOKEN", "").strip()
+    auth = request.headers.get("Authorization", "")
+    supplied = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    if len(configured) >= 32 and len(supplied) == len(configured) and hmac.compare_digest(supplied, configured):
+        return None
+    if sh._is_authenticated(request):
+        return None
+    return JSONResponse({"error": "Unauthorized"}, status_code=401)
+
+
+def _is_hook_recall_visible(bucket: dict) -> bool:
+    """Enforce OB visibility rules for bounded hook-recall."""
+    if not _SURFACE_POLICY.evaluate_bucket(bucket, mode="search").allowed:
+        return False
+    if not _SURFACE_POLICY.evaluate_bucket(bucket, mode="importance").allowed:
+        return False
+    meta = bucket.get("metadata") or {}
+    if meta.get("anchor") or meta.get("digested"):
+        return False
+    return True
 
 logger = sh.logger
 _SURFACE_POLICY = SurfacePolicyVM.default()
@@ -378,3 +424,49 @@ def register(mcp) -> None:
             })
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=500)
+
+    async def _handle_hook_recall(request: Request) -> Response:
+        """Bounded hook recall for voice/chat gateways (max 3 matches, 500 UTF-16 each)."""
+        from starlette.responses import JSONResponse
+        err = _require_sidecar_or_session_auth(request)
+        if err:
+            return err
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"error": "invalid json"}, status_code=400)
+        if not isinstance(payload, dict) or set(payload.keys()) != {"query"}:
+            return JSONResponse({"error": "body must contain only query"}, status_code=400)
+        raw_query = payload.get("query")
+        if not isinstance(raw_query, str) or not raw_query.strip():
+            return JSONResponse({"error": "query must be a non-empty string"}, status_code=400)
+        query = raw_query.strip()
+        query_error = check_query_size(query)
+        if query_error:
+            return JSONResponse({"error": query_error}, status_code=400)
+        try:
+            candidates = await sh.bucket_mgr.search(query, limit=10)
+            matches: list[dict[str, str]] = []
+            for bucket in candidates:
+                if not _is_hook_recall_visible(bucket):
+                    continue
+                cleaned = strip_wikilinks(str(bucket.get("content") or "")).strip()
+                if not cleaned:
+                    continue
+                matches.append({
+                    "id": str(bucket.get("id") or ""),
+                    "text": _truncate_utf16(cleaned, _HOOK_RECALL_MAX_UTF16),
+                })
+                if len(matches) >= _HOOK_RECALL_MAX_MATCHES:
+                    break
+            return JSONResponse({"matches": matches})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+
+    @mcp.custom_route("/api/hook-recall", methods=["POST"])
+    async def api_hook_recall(request: Request) -> Response:
+        return await _handle_hook_recall(request)
+
+    @mcp.custom_route("/v1/hook-recall", methods=["POST"])
+    async def v1_hook_recall(request: Request) -> Response:
+        return await _handle_hook_recall(request)

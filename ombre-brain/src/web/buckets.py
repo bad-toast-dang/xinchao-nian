@@ -135,6 +135,31 @@ def register(mcp) -> None:
             "truncated": len(all_lines) > len(lines),
         })
 
+    @mcp.custom_route("/api/hook-bucket/{bucket_id}", methods=["GET"])
+    async def api_hook_bucket(request: Request) -> Response:
+        """Trusted-sidecar-only full record + digest for conditional voice correction."""
+        from starlette.responses import JSONResponse
+        configured = os.environ.get("OMBRE_MCP_SERVICE_TOKEN", "").strip()
+        auth = request.headers.get("Authorization", "")
+        supplied = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        if len(configured) < 32 or len(supplied) != len(configured) or not hmac.compare_digest(supplied, configured):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        bucket_id = str(request.path_params.get("bucket_id", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", bucket_id):
+            return JSONResponse({"error": "invalid id"}, status_code=400)
+        bucket = await sh.bucket_mgr.get(bucket_id)
+        if not bucket:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        editable, reason = sh.bucket_mgr.is_voice_editable_bucket(bucket)
+        content = strip_wikilinks(str(bucket.get("content") or ""))
+        return JSONResponse({
+            "id": str(bucket.get("id") or bucket_id),
+            "content": content,
+            "digest": sh.bucket_mgr.content_digest(str(bucket.get("content") or "")),
+            "editable": editable,
+            "reason": reason,
+        })
+
     @mcp.custom_route("/api/bucket-map", methods=["GET"])
     async def api_bucket_map(request: Request) -> Response:
         """Trusted-sidecar-only structured star map for the owner's memory map.

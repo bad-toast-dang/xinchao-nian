@@ -55,6 +55,10 @@ async def trace_core(
     meaning_replace: Optional[list] = None,
     media_append: Optional[list] = None,
     media_replace: Optional[list] = None,
+    old_snippet: Optional[str] = "",
+    new_snippet: Optional[str] = "",
+    expected_digest: Optional[str] = "",
+    version_summary: Optional[str] = "",
 ) -> str:
     bucket_id = "" if bucket_id is None else str(bucket_id)
     if name is None:
@@ -156,6 +160,31 @@ async def trace_core(
 
     if not bucket_id or not bucket_id.strip():
         return "请提供有效的 bucket_id。"
+
+    old_snippet_s = "" if old_snippet is None else str(old_snippet)
+    new_snippet_s = "" if new_snippet is None else str(new_snippet)
+    expected_digest_s = "" if expected_digest is None else str(expected_digest).strip()
+    version_summary_s = "" if version_summary is None else str(version_summary).strip()
+    if old_snippet_s or new_snippet_s or expected_digest_s:
+        if content:
+            return "条件片段更新不能与整桶 content 替换同时使用。"
+        if not (old_snippet_s and new_snippet_s and expected_digest_s):
+            return "条件片段更新需要同时提供 old_snippet、new_snippet 和 expected_digest。"
+        size_err = check_content_size(new_snippet_s)
+        if size_err:
+            return size_err
+        res = await rt.bucket_mgr.update_snippet(
+            bucket_id.strip(),
+            expected_digest=expected_digest_s,
+            old_snippet=old_snippet_s,
+            new_snippet=new_snippet_s,
+            version_summary=version_summary_s,
+        )
+        if res.get("ok"):
+            return f"已条件更新记忆桶 {bucket_id}: digest={res.get('digest', '')[:12]}"
+        if res.get("conflict"):
+            return f"[CONFLICT] 记忆桶 {bucket_id} 在确认后发生变化，请重新确认: {res.get('error')}"
+        return f"条件更新失败 {bucket_id}: {res.get('error')}"
 
     # --- Delete 模式（F-10：软删除，移入 archive/ + 标 deleted_at）---
     if delete:
