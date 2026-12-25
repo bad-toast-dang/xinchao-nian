@@ -5,6 +5,73 @@ const MAX_HISTORY_TURNS = 4;
 const DEFAULT_IDLE_RESET_MS = 2 * 60 * 1000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const DEFAULT_SYSTEM_PROMPT = '你是个人语音助手，用简洁、自然、口语化的中文回复，不输出 Markdown、链接或内部标签。';
+const ACT_TAG_RE = /\[\[\s*act\s*:\s*(\{[\s\S]*?\})\s*\]\]/giu;
+const STAGE_DIR_RE = /[（(][^（）()]{1,16}(?:点头|摇头|歪头|抬头|低头|转头|眨眼|微笑|轻笑|偷笑|撇嘴|挑眉|叹气|晃了晃|晃动|屏幕|脸颊|眼睛|害羞)[^（）()]{0,16}[）)]/gu;
+const VALID_EMOTIONS = new Set([
+  'neutral', 'happy', 'laughing', 'funny', 'sad', 'angry', 'crying', 'loving',
+  'embarrassed', 'surprised', 'shocked', 'thinking', 'winking', 'cool',
+  'relaxed', 'delicious', 'kissy', 'confident', 'sleepy', 'silly', 'confused',
+]);
+const VALID_POSES = new Set([
+  'center', 'nod', 'shake', 'look_left', 'look_right', 'look_up', 'look_down', 'tilt_left', 'tilt_right',
+]);
+
+function clampInt(value, min, max, fallback = null) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function parseAndStripActionTag(rawText) {
+  let emotion = null;
+  const actions = [];
+  const stripped = String(rawText ?? '').replace(ACT_TAG_RE, (_match, jsonStr) => {
+    try {
+      const obj = JSON.parse(jsonStr);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return '';
+      if (typeof obj.emotion === 'string' && VALID_EMOTIONS.has(obj.emotion.trim().toLowerCase())) {
+        emotion = obj.emotion.trim().toLowerCase();
+      }
+      if (typeof obj.pose === 'string' && VALID_POSES.has(obj.pose.trim().toLowerCase())) {
+        actions.push({ type: 'pose', pose: obj.pose.trim().toLowerCase() });
+      }
+      if (obj.neck && typeof obj.neck === 'object' && !Array.isArray(obj.neck)) {
+        const yaw = clampInt(obj.neck.yaw, -90, 90, null);
+        const pitch = clampInt(obj.neck.pitch, 5, 85, null);
+        const durationMs = clampInt(obj.neck.duration_ms, 120, 5000, 450);
+        if (yaw !== null || pitch !== null) {
+          actions.push({
+            type: 'neck',
+            yaw: yaw ?? 0,
+            pitch: pitch ?? 15,
+            duration_ms: durationMs,
+          });
+        }
+      }
+      if (typeof obj.torque === 'boolean') {
+        actions.push({ type: 'torque', on: obj.torque });
+      }
+      const volume = clampInt(obj.volume, 0, 100, null);
+      if (volume !== null) {
+        actions.push({ type: 'volume', volume });
+      }
+      const brightness = clampInt(obj.brightness, 0, 100, null);
+      if (brightness !== null) {
+        actions.push({ type: 'brightness', brightness });
+      }
+    } catch {
+      // Malformed action JSON is dropped silently so TTS never reads it aloud.
+    }
+    return '';
+  });
+
+  const cleanText = stripped
+    .replace(STAGE_DIR_RE, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  return { text: cleanText, emotion, actions };
+}
 
 const LIST_SCENES_RE = /^(?:请)?(?:列出|看看|查看|有哪些|有什么|查询)(?:一下)?(?:米家)?(?:的)?场景[。！!？?]*$/u;
 const LIST_DEVICES_RE = /^(?:请)?(?:列出|看看|查看|有哪些|有什么|查询)(?:一下)?(?:米家)?(?:的)?设备(?:状态)?[。！!？?]*$/u;
@@ -257,7 +324,8 @@ export function createOh2pSessionFactory({
           model,
           signal,
         });
-        const cleanReply = String(replyText ?? '').trim();
+        const parsed = parseAndStripActionTag(replyText);
+        const cleanReply = parsed.text || (parsed.actions.length || parsed.emotion ? '好呀。' : '');
         if (!cleanReply) {
           throw new Error('Empty assistant reply');
         }
@@ -270,7 +338,12 @@ export function createOh2pSessionFactory({
           session.history.shift();
         }
         session.lastActiveAt = nowMs();
-        const result = { kind: 'chat', text: cleanReply };
+        const result = {
+          kind: 'chat',
+          text: cleanReply,
+          ...(parsed.emotion ? { emotion: parsed.emotion } : {}),
+          ...(parsed.actions.length ? { actions: parsed.actions } : {}),
+        };
         return structured ? result : result.text;
       };
 

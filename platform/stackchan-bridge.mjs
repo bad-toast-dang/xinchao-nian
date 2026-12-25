@@ -116,7 +116,14 @@ export function createStackChanBridge({
       });
       const kind = VALID_KINDS.has(reply?.kind) ? reply.kind : 'chat';
       const replyText = String(reply?.text ?? '').trim() || '我暂时没有听清，可以再说一遍吗？';
-      return { turn_id: turnId, kind, text: replyText };
+      const out = { turn_id: turnId, kind, text: replyText };
+      if (typeof reply?.emotion === 'string' && reply.emotion.trim()) {
+        out.emotion = reply.emotion.trim();
+      }
+      if (Array.isArray(reply?.actions) && reply.actions.length > 0) {
+        out.actions = reply.actions.slice(0, 6);
+      }
+      return out;
     } catch {
       return {
         turn_id: turnId,
